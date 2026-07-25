@@ -4,6 +4,8 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+- Adds `HarlequinPostgresCursor.foreign_key_columns()`, which reports the referenced table and column for result columns that are single-column foreign keys (used by Harlequin's foreign-key navigation). Works across joins, since each result column carries its own source table.
+
 ## [1.3.1] - 2026-04-19
 
 - Fixes a bug causing user schemas starting with "pg" to be filtered out of the catalog. (#50)

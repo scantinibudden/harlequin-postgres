@@ -209,8 +209,7 @@ def test_foreign_key_columns_across_a_join(
     # each result column carries its own source table, so an FK is detected
     # even when the result comes from a join.
     cur = connection.execute(
-        "select c.parent_id "
-        "from fk_child c join fk_parent p on c.parent_id = p.id"
+        "select c.parent_id from fk_child c join fk_parent p on c.parent_id = p.id"
     )
     fk = cur.foreign_key_columns()
     assert 0 in fk
