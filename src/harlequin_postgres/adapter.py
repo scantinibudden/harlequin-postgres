@@ -83,6 +83,45 @@ class HarlequinPostgresCursor(HarlequinCursor):
             if (oid, attnum) in ref_by_source
         }
 
+    def editable_columns(self) -> dict[int, tuple[str, str, bool]]:
+        """Map result-column index -> (qualified_table, quoted_column, is_primary_key)
+        for result columns that come from a plain table (relkind 'r'/'p'), so they
+        can be edited in place. is_primary_key marks columns usable to identify the
+        row in an UPDATE's WHERE clause. Works across joins; returns {} if none."""
+        source_oids = sorted({oid for oid, _ in self._column_sources if oid})
+        if not source_oids:
+            return {}
+        query = """
+            select a.attrelid as toid, a.attnum as attnum,
+                   n.nspname as schema, c.relname as tbl, a.attname as col,
+                   coalesce(bool_or(pk.is_pk), false) as is_pk
+            from pg_attribute a
+            join pg_class c on a.attrelid = c.oid and c.relkind in ('r', 'p')
+            join pg_namespace n on c.relnamespace = n.oid
+            left join (
+                select con.conrelid as toid, unnest(con.conkey) as attnum,
+                       true as is_pk
+                from pg_constraint con
+                where con.contype = 'p'
+            ) pk on pk.toid = a.attrelid and pk.attnum = a.attnum
+            where a.attrelid = any(%s) and a.attnum > 0 and not a.attisdropped
+            group by a.attrelid, a.attnum, n.nspname, c.relname, a.attname
+        """
+        try:
+            with self.conn.pool.connection() as c:
+                rows = c.execute(query, (source_oids,)).fetchall()
+        except Exception:
+            return {}
+        info_by_source = {
+            (toid, attnum): (f'"{schema}"."{tbl}"', f'"{col}"', is_pk)
+            for (toid, attnum, schema, tbl, col, is_pk) in rows
+        }
+        return {
+            idx: info_by_source[(oid, attnum)]
+            for idx, (oid, attnum) in enumerate(self._column_sources)
+            if (oid, attnum) in info_by_source
+        }
+
     def columns(self) -> list[tuple[str, str]]:
         return [
             (col.name, self.conn._short_column_type_from_oid(col.type_code))
