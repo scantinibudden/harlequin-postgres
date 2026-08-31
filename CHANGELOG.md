@@ -6,6 +6,12 @@ All notable changes to this project will be documented in this file.
 
 - Adds `HarlequinPostgresCursor.foreign_key_columns()`, which reports the referenced table and column for result columns that are single-column foreign keys (used by Harlequin's foreign-key navigation). Works across joins, since each result column carries its own source table.
 - Adds `HarlequinPostgresCursor.editable_columns()`, which reports the source table, source column, and primary-key flag for result columns that come from a plain table (used by Harlequin's in-place cell editing to build a safe `UPDATE`). Works across joins.
+- `uuid` values are returned as text, so a result with a uuid column renders in Harlequin instead of failing with a `UnicodeDecodeError` while its column width is measured.
+- This adapter now supports Harlequin's `--read-only` option and declares `IMPLEMENTS_READ_ONLY`. Read-only connections are enforced by the server, using `set session characteristics as transaction read only` ([#58](https://github.com/tconbeer/harlequin-postgres/issues/58)).
+- This adapter now implements `search_catalog()` and declares `IMPLEMENTS_CATALOG_SEARCH`, so `hsql --catalog-search TERM` finds databases, schemas, relations (including materialized views), and columns in one query, instead of walking the catalog a level at a time ([#59](https://github.com/tconbeer/harlequin-postgres/issues/59)).
+- Catalog items now set `type_name`, the full type that their short `type_label` is shortened from: `BASE TABLE`, `VIEW`, `MATERIALIZED VIEW`, etc. for relations, and the column's type, as Postgres spells it, for columns.
+- This adapter now requires `harlequin>=2.11`, the first version with `CatalogSearchResult`.
+
 
 ## [1.3.1] - 2026-04-19
 
