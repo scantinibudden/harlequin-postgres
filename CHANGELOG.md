@@ -5,6 +5,8 @@ All notable changes to this project will be documented in this file.
 ## [Unreleased]
 
 - Adds `HarlequinPostgresCursor.foreign_key_columns()`, which reports the referenced table and column for result columns that are single-column foreign keys (used by Harlequin's foreign-key navigation, tconbeer/harlequin#986). Works across joins, since each result column carries its own source table.
+- Adds `HarlequinPostgresCursor.editable_columns()`, which reports the source table, source column, and primary-key flag for result columns that come from a plain table (used by Harlequin's in-place cell editing, tconbeer/harlequin#987, to build a safe `update`). Works across joins.
+
 
 ## [1.4.0] - 2026-08-29
 
