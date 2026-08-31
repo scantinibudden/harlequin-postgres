@@ -7,6 +7,7 @@ All notable changes to this project will be documented in this file.
 - Adds `HarlequinPostgresCursor.foreign_key_columns()`, which reports the referenced table and column for result columns that are single-column foreign keys (used by Harlequin's foreign-key navigation, tconbeer/harlequin#986). Works across joins, since each result column carries its own source table.
 - Adds `HarlequinPostgresCursor.editable_columns()`, which reports the source table, source column, and primary-key flag for result columns that come from a plain table (used by Harlequin's in-place cell editing, tconbeer/harlequin#987, to build a safe `update`). Works across joins.
 - Fetches all of a schema's columns in a single query when the schema's children are loaded, instead of one query per table/view. This makes browsing the Data Catalog much faster over high-latency connections. Materialized views keep their per-item lazy load.
+- `uuid` values are returned as text, so a result with a uuid column renders in Harlequin instead of failing with a `UnicodeDecodeError` while its column width is measured.
 
 
 ## [1.4.0] - 2026-08-29

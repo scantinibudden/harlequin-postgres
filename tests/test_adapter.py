@@ -386,3 +386,12 @@ def test_editable_columns_empty_without_source_table(
     cur = connection.execute("select 1 as a, 'x' as b")
     assert isinstance(cur, HarlequinPostgresCursor)
     assert cur.editable_columns() == {}
+
+
+def test_uuid_values_are_text(connection: HarlequinPostgresConnection) -> None:
+    cur = connection.execute("select '0e8f4e9a-8d3b-4c8a-9f1e-1d2c3b4a5f60'::uuid as u")
+    assert isinstance(cur, HarlequinPostgresCursor)
+    backend = create_backend(cur.fetchall())
+    assert backend.get_cell_at(0, 0) == "0e8f4e9a-8d3b-4c8a-9f1e-1d2c3b4a5f60"
+    # the width measurement that used to choke on the uuid's raw bytes
+    assert backend.column_content_widths[0] == 36
