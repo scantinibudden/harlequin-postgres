@@ -15,6 +15,7 @@ from harlequin_postgres.adapter import (
     HarlequinPostgresConnection,
     HarlequinPostgresCursor,
 )
+from harlequin_postgres.catalog import DatabaseCatalogItem
 
 if sys.version_info < (3, 10):
     from importlib_metadata import entry_points
@@ -92,6 +93,31 @@ def test_get_schemas_includes_user_schema_named_pgmq(
     connection.execute("create schema pgmq")
     schemas = connection._get_schemas("test")
     assert ("pgmq",) in schemas
+
+
+def test_catalog_expands_other_database(
+    connection: HarlequinPostgresConnection,
+) -> None:
+    pgconn = psycopg.connect(conninfo=TEST_DB_CONN, dbname="postgres", autocommit=True)
+    pgconn.execute("drop database if exists test_other;")
+    pgconn.execute("create database test_other;")
+    try:
+        with psycopg.connect(conninfo=TEST_DB_CONN, dbname="test_other") as other:
+            other.execute("create table bar (b int)")
+        item = DatabaseCatalogItem.from_label("test_other", connection)
+        public = next(s for s in item.fetch_children() if s.label == "public")
+        (bar,) = public.fetch_children()
+        assert bar.label == "bar"
+        assert bar.activate() == "Now querying test_other"
+        cur = connection.execute(f"select * from {bar.query_name}")
+        assert cur is not None and cur.columns() == [("b", "#")]
+        connection.use_database("test")
+    finally:
+        # the database can't be dropped while the catalog's pool holds it open
+        for pool in connection._db_pools.values():
+            pool.close()
+        pgconn.execute("drop database if exists test_other;")
+        pgconn.close()
 
 
 def test_get_completions(connection: HarlequinPostgresConnection) -> None:

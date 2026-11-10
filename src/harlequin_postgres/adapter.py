@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from itertools import cycle
+from threading import Lock
 from typing import Any, Sequence
 
 from harlequin import (
@@ -215,7 +216,7 @@ class HarlequinPostgresCursor(HarlequinCursor):
                 and con.conrelid = any(%s)
         """
         try:
-            with self.conn.pool.connection() as c:
+            with self.conn._main_pool.connection() as c:
                 rows = c.execute(query, (source_oids,)).fetchall()
         except Exception:
             return {}
@@ -254,7 +255,7 @@ class HarlequinPostgresCursor(HarlequinCursor):
             group by a.attrelid, a.attnum, n.nspname, c.relname, a.attname
         """
         try:
-            with self.conn.pool.connection() as c:
+            with self.conn._main_pool.connection() as c:
                 rows = c.execute(query, (source_oids,)).fetchall()
         except Exception:
             return {}
@@ -329,9 +330,14 @@ class HarlequinPostgresConnection(HarlequinConnection):
                     "Invalid value for connection_timeout."
                 ),
             ) from e
+        self._conninfo = conn_str[0] if conn_str and conn_str[0] else ""
+        self._options = options
+        self._timeout = timeout
+        self._db_pools: dict[str, ConnectionPool] = {}
+        self._db_pools_lock = Lock()
         try:
             self.pool: ConnectionPool = ConnectionPool(
-                conninfo=conn_str[0] if conn_str and conn_str[0] else "",
+                conninfo=self._conninfo,
                 min_size=2,
                 max_size=5,
                 kwargs=options,
@@ -340,6 +346,8 @@ class HarlequinPostgresConnection(HarlequinConnection):
                 configure=self._configure_connection,
             )
             self._main_conn: Connection = self.pool.getconn()
+            self._main_pool = self.pool
+            self._db_pools[self._main_conn.info.dbname] = self.pool
         except Exception as e:
             raise HarlequinConnectionError(
                 msg=str(e), title="Harlequin could not connect to Postgres."
@@ -566,8 +574,9 @@ class HarlequinPostgresConnection(HarlequinConnection):
         return completions
 
     def close(self) -> None:
-        self.pool.putconn(self._main_conn)
-        self.pool.close()
+        self._main_pool.putconn(self._main_conn)
+        for pool in self._db_pools.values():
+            pool.close()
 
     @property
     def transaction_mode(self) -> HarlequinTransactionMode:
@@ -589,6 +598,57 @@ class HarlequinPostgresConnection(HarlequinConnection):
         else:
             conn.autocommit = False
 
+    def _catalog_pool(self, dbname: str) -> ConnectionPool:
+        """
+        The pool that reads `dbname`'s catalog. A Postgres connection only sees
+        its own database's schemas, so every other database gets a small pool
+        of its own, opened the first time it is expanded in the catalog.
+        """
+        with self._db_pools_lock:
+            if dbname not in self._db_pools:
+                self._db_pools[dbname] = ConnectionPool(
+                    conninfo=self._conninfo,
+                    min_size=0,
+                    max_size=3,
+                    kwargs={**self._options, "dbname": dbname},
+                    open=True,
+                    timeout=self._timeout,
+                    configure=self._configure_connection,
+                )
+            return self._db_pools[dbname]
+
+    def use_database(self, dbname: str) -> bool:
+        """
+        Runs the editor's queries on `dbname` from now on, the way picking a
+        database does in a GUI client. Returns whether the database changed.
+        """
+        if dbname == self._main_conn.info.dbname:
+            return False
+        if self._main_conn.info.transaction_status != TransactionStatus.IDLE:
+            # returning the connection to its pool would roll the work back
+            raise HarlequinQueryError(
+                msg=(
+                    f"Commit or roll back the open transaction before switching "
+                    f"to {dbname}."
+                ),
+                title="Harlequin could not switch databases.",
+            )
+        pool = self._catalog_pool(dbname)
+        conn = pool.getconn()
+        self._main_pool.putconn(self._main_conn)
+        self._main_pool, self._main_conn = pool, conn
+        self._sync_transaction_mode()
+        return True
+
+    def release_database(self, dbname: str) -> None:
+        """Closes the catalog's idle connections to `dbname`, so it can be dropped."""
+        with self._db_pools_lock:
+            pool = self._db_pools.get(dbname)
+            if pool is None or pool is self._main_pool:
+                return
+            del self._db_pools[dbname]
+        pool.close()
+
     def _get_databases(self) -> list[tuple[str]]:
         conn: Connection = self.pool.getconn()
         with conn.cursor() as cur:
@@ -607,7 +667,8 @@ class HarlequinPostgresConnection(HarlequinConnection):
         return results
 
     def _get_schemas(self, dbname: str) -> list[tuple[str]]:
-        conn: Connection = self.pool.getconn()
+        pool = self._catalog_pool(dbname)
+        conn: Connection = pool.getconn()
         with conn.cursor() as cur:
             cur.execute(
                 """
@@ -622,11 +683,12 @@ class HarlequinPostgresConnection(HarlequinConnection):
                 (dbname,),
             )
             results: list[tuple[str]] = cur.fetchall()
-        self.pool.putconn(conn)
+        pool.putconn(conn)
         return results
 
     def _get_relations(self, dbname: str, schema: str) -> list[tuple[str, str]]:
-        conn: Connection = self.pool.getconn()
+        pool = self._catalog_pool(dbname)
+        conn: Connection = pool.getconn()
         with conn.cursor() as cur:
             cur.execute(
                 """
@@ -640,12 +702,12 @@ class HarlequinPostgresConnection(HarlequinConnection):
                 (dbname, schema),
             )
             results: list[tuple[str, str]] = cur.fetchall()
-        self.pool.putconn(conn)
+        pool.putconn(conn)
         return results
 
-    # only works for the currently-connected db
-    def _get_mvs(self, schema: str) -> list[tuple[str]]:
-        conn: Connection = self.pool.getconn()
+    def _get_mvs(self, dbname: str, schema: str) -> list[tuple[str]]:
+        pool = self._catalog_pool(dbname)
+        conn: Connection = pool.getconn()
         with conn.cursor() as cur:
             cur.execute(
                 """
@@ -658,7 +720,7 @@ class HarlequinPostgresConnection(HarlequinConnection):
                 (schema,),
             )
             results: list[tuple[str]] = cur.fetchall()
-        self.pool.putconn(conn)
+        pool.putconn(conn)
         return results
 
     def _get_all_columns(self, dbname: str, schema: str) -> list[tuple[str, str, str]]:
@@ -667,7 +729,8 @@ class HarlequinPostgresConnection(HarlequinConnection):
         view in the schema, in one round trip. Materialized views are not
         included (information_schema does not cover them).
         """
-        conn: Connection = self.pool.getconn()
+        pool = self._catalog_pool(dbname)
+        conn: Connection = pool.getconn()
         with conn.cursor() as cur:
             cur.execute(
                 """
@@ -681,13 +744,14 @@ class HarlequinPostgresConnection(HarlequinConnection):
                 (dbname, schema),
             )
             results: list[tuple[str, str, str]] = cur.fetchall()
-        self.pool.putconn(conn)
+        pool.putconn(conn)
         return results
 
     def _get_columns(
         self, dbname: str, schema: str, relation: str
     ) -> list[tuple[str, str]]:
-        conn: Connection = self.pool.getconn()
+        pool = self._catalog_pool(dbname)
+        conn: Connection = pool.getconn()
         with conn.cursor() as cur:
             cur.execute(
                 """
@@ -702,11 +766,12 @@ class HarlequinPostgresConnection(HarlequinConnection):
                 (dbname, schema, relation),
             )
             results: list[tuple[str, str]] = cur.fetchall()
-        self.pool.putconn(conn)
+        pool.putconn(conn)
         return results
 
-    def _get_mv_cols(self, schema: str, mv: str) -> list[tuple[str, str]]:
-        conn: Connection = self.pool.getconn()
+    def _get_mv_cols(self, dbname: str, schema: str, mv: str) -> list[tuple[str, str]]:
+        pool = self._catalog_pool(dbname)
+        conn: Connection = pool.getconn()
         with conn.cursor() as cur:
             cur.execute(
                 """
@@ -726,7 +791,7 @@ class HarlequinPostgresConnection(HarlequinConnection):
                 (schema, mv),
             )
             results: list[tuple[str, str]] = cur.fetchall()
-        self.pool.putconn(conn)
+        pool.putconn(conn)
         return results
 
     @staticmethod

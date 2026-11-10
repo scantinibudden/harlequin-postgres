@@ -1,7 +1,8 @@
 from __future__ import annotations
 
+from functools import wraps
 from textwrap import dedent
-from typing import TYPE_CHECKING, Literal, Sequence
+from typing import TYPE_CHECKING, Any, Callable, Literal, Sequence, TypeVar
 
 from harlequin.catalog import CatalogItem
 from harlequin.exception import HarlequinQueryError
@@ -17,7 +18,43 @@ if TYPE_CHECKING:
         ViewCatalogItem,
     )
 
+_Interaction = TypeVar("_Interaction", bound=Callable[..., None])
 
+
+def use_item_database(item: CatalogItem) -> str | None:
+    """
+    Points the editor's queries at the database `item` lives in, which every
+    query about it has to run on. Returns a notice when that changed it.
+    """
+    top = item
+    while getattr(top, "parent", None) is not None:
+        top = top.parent  # type: ignore[attr-defined]
+    connection = getattr(item, "connection", None)
+    if connection is None or not connection.use_database(top.label):
+        return None
+    return f"Now querying {top.label}"
+
+
+def _on_item_database(interaction: _Interaction) -> _Interaction:
+    @wraps(interaction)
+    def wrapper(item: CatalogItem, driver: "HarlequinDriver", **kwargs: Any) -> None:
+        notice = use_item_database(item)
+        if notice:
+            driver.notify(notice)
+        interaction(item, driver, **kwargs)
+
+    return wrapper  # type: ignore[return-value]
+
+
+@_on_item_database
+def execute_use_database(
+    item: "DatabaseCatalogItem",
+    driver: "HarlequinDriver",
+) -> None:
+    """Switching is all there is to it; the decorator does that and says so."""
+
+
+@_on_item_database
 def execute_use_statement(
     item: "SchemaCatalogItem",
     driver: "HarlequinDriver",
@@ -33,6 +70,7 @@ def execute_use_statement(
         driver.notify(f"Editor context switched to {item.label}")
 
 
+@_on_item_database
 def execute_drop_schema_statement(
     item: "SchemaCatalogItem",
     driver: "HarlequinDriver",
@@ -62,6 +100,8 @@ def execute_drop_database_statement(
     def _drop_database() -> None:
         if item.connection is None:
             return
+        # the catalog's own idle connections would block the drop
+        item.connection.release_database(item.label)
         try:
             item.connection.execute(f"drop database {item.qualified_identifier}")
         except HarlequinQueryError:
@@ -77,6 +117,7 @@ def execute_drop_database_statement(
         _drop_database()
 
 
+@_on_item_database
 def execute_drop_relation_statement(
     item: "RelationCatalogItem",
     driver: "HarlequinDriver",
@@ -119,6 +160,7 @@ def execute_drop_view_statement(
     execute_drop_relation_statement(item=item, driver=driver, relation_type="view")
 
 
+@_on_item_database
 def show_select_star(
     item: "RelationCatalogItem",
     driver: "HarlequinDriver",
@@ -134,6 +176,7 @@ def show_select_star(
     )
 
 
+@_on_item_database
 def show_list_objects(
     item: "SchemaCatalogItem" | "DatabaseCatalogItem",
     driver: "HarlequinDriver",
@@ -185,6 +228,7 @@ def show_list_objects(
     )
 
 
+@_on_item_database
 def show_list_indexes(
     item: "SchemaCatalogItem" | "DatabaseCatalogItem",
     driver: "HarlequinDriver",
@@ -240,6 +284,7 @@ def show_list_indexes(
     )
 
 
+@_on_item_database
 def show_describe_relation(
     item: "RelationCatalogItem",
     driver: "HarlequinDriver",
@@ -372,6 +417,7 @@ def show_describe_relation(
     )
 
 
+@_on_item_database
 def show_describe_table_indexes(
     item: "RelationCatalogItem",
     driver: "HarlequinDriver",
@@ -429,6 +475,7 @@ def show_describe_table_indexes(
     )
 
 
+@_on_item_database
 def show_describe_table_constraints(
     item: "RelationCatalogItem",
     driver: "HarlequinDriver",
@@ -563,6 +610,7 @@ def show_describe_table_constraints(
     )
 
 
+@_on_item_database
 def show_view_definition(
     item: "ViewCatalogItem",
     driver: "HarlequinDriver",
